@@ -217,6 +217,61 @@
       font-family: inherit;
     }
 
+    input[type="file"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px dashed rgba(250, 204, 21, 0.45);
+      background: var(--card-elevated);
+      color: var(--text-main);
+      font-size: 0.88rem;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    input[type="file"]::file-selector-button {
+      margin-right: 12px;
+      padding: 7px 12px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent-yellow);
+      color: var(--accent-ink);
+      font-weight: 700;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }
+
+    .photo-preview-wrap {
+      margin-top: 10px;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .photo-preview-wrap.show {
+      display: flex;
+    }
+
+    .photo-preview-img {
+      width: 64px;
+      height: 64px;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      flex-shrink: 0;
+    }
+
+    .photo-meta {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
     input:focus,
     select:focus,
     textarea:focus {
@@ -424,9 +479,19 @@
         </div>
 
         <div class="field">
+          <label for="portraitFile">Upload Main Portrait Photo (Any Photo File Type)</label>
+          <input type="file" id="portraitFile" name="portraitFile" accept="image/*,.heic,.heif,.avif,.webp,.tif,.tiff,.bmp,.jfif" />
+          <span class="hint">Choose any image file from your device (JPG, PNG, WEBP, HEIC, TIFF, etc.), or enter a file name / status below. You can also send your clearest portrait via WhatsApp to 061 302 2020.</span>
+          <div id="portraitPreviewWrap" class="photo-preview-wrap">
+            <img id="portraitPreviewImg" src="" alt="Selected portrait preview" class="photo-preview-img" />
+            <div id="portraitMeta" class="photo-meta"></div>
+          </div>
+        </div>
+
+        <div class="field">
           <label for="portraitStatus">Main Portrait Photo File Name / Status *</label>
-          <input type="text" id="portraitStatus" name="portraitStatus" required placeholder="e.g. portrait_frederick.jpg (sending via WhatsApp)" />
-          <span class="hint">Please send your clearest portrait photo via WhatsApp to 061 302 2020 if not attached separately.</span>
+          <input type="text" id="portraitStatus" name="portraitStatus" required placeholder="e.g. portrait_frederick.jpg (uploaded or sending via WhatsApp)" />
+          <span class="hint">Automatically filled when you upload a photo above, or type a file name / status note.</span>
         </div>
       </section>
 
@@ -602,12 +667,16 @@
   </div>
 
   <script>
-    // Paste your deployed Google Apps Script /exec URL below if you want it hardcoded:
-    const DEFAULT_GOOGLE_SHEET_WEBHOOK_URL = "";
+    const DEFAULT_GOOGLE_SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbylxivfWTOKSp3XWbl7N6W4qiE6zLeco0DA2m2FNEcpJ69B3Wfop1inFlJC386hYKUCaw/exec";
     const STORAGE_KEY = "copy_guy_memorial_form_v1";
+    const REF_STORAGE_KEY = "copy_guy_memorial_form_ref_v1";
     const TOTAL_STEPS = 8;
 
     let currentStep = 1;
+    let selectedPortraitFile = null;
+    let selectedPortraitDataUrl = "";
+    let previewObjectUrl = "";
+
     const form = document.getElementById("memorialForm");
     const stepCards = Array.from(document.querySelectorAll(".step-card"));
     const stepCounter = document.getElementById("stepCounter");
@@ -617,6 +686,11 @@
     const briefPreview = document.getElementById("briefPreview");
     const webhookStatus = document.getElementById("webhookStatus");
     const formAlert = document.getElementById("formAlert");
+    const portraitFileInput = document.getElementById("portraitFile");
+    const portraitStatusInput = document.getElementById("portraitStatus");
+    const portraitPreviewWrap = document.getElementById("portraitPreviewWrap");
+    const portraitPreviewImg = document.getElementById("portraitPreviewImg");
+    const portraitMeta = document.getElementById("portraitMeta");
 
     function getWebhookUrl() {
       const params = new URLSearchParams(window.location.search);
@@ -636,17 +710,90 @@
       }
     }
 
+    function getOrCreateRefId() {
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      try {
+        const existing = localStorage.getItem(REF_STORAGE_KEY);
+        if (existing && existing.startsWith("TCG-" + today + "-")) {
+          return existing;
+        }
+      } catch (e) {}
+
+      const newRef = "TCG-" + today + "-" + Math.floor(100 + Math.random() * 900);
+      try {
+        localStorage.setItem(REF_STORAGE_KEY, newRef);
+      } catch (e) {}
+      return newRef;
+    }
+
+    function formatFileSize(bytes) {
+      if (!bytes && bytes !== 0) return "";
+      if (bytes < 1024) return bytes + " B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+      return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function updatePortraitPreview() {
+      if (previewObjectUrl) {
+        URL.revokeObjectURL(previewObjectUrl);
+        previewObjectUrl = "";
+      }
+
+      if (!selectedPortraitFile) {
+        portraitPreviewWrap.classList.remove("show");
+        portraitPreviewImg.removeAttribute("src");
+        portraitMeta.textContent = "";
+        return;
+      }
+
+      const fileName = selectedPortraitFile.name || "uploaded_photo";
+      const fileType = selectedPortraitFile.type || "image/unknown";
+      const sizeText = formatFileSize(selectedPortraitFile.size);
+
+      if (selectedPortraitFile.type && selectedPortraitFile.type.startsWith("image/")) {
+        previewObjectUrl = URL.createObjectURL(selectedPortraitFile);
+        portraitPreviewImg.src = previewObjectUrl;
+        portraitPreviewImg.style.display = "block";
+      } else {
+        portraitPreviewImg.removeAttribute("src");
+        portraitPreviewImg.style.display = "none";
+      }
+
+      portraitMeta.textContent = "Selected: " + fileName + " (" + fileType + (sizeText ? ", " + sizeText : "") + ")";
+      portraitPreviewWrap.classList.add("show");
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(reader.error || new Error("Could not read file"));
+        reader.readAsDataURL(file);
+      });
+    }
+
     function collectData() {
       const data = {};
       const inputs = form.querySelectorAll("input, select, textarea");
       inputs.forEach((el) => {
-        if (el.name) data[el.name] = el.value;
+        if (el.name && el.type !== "file") {
+          data[el.name] = el.value;
+        }
       });
+      if (selectedPortraitFile) {
+        data.portraitFileName = selectedPortraitFile.name || "";
+        data.portraitFileType = selectedPortraitFile.type || "";
+        data.portraitFileSize = selectedPortraitFile.size || 0;
+      }
       return data;
     }
 
     function buildBrief(data) {
-      const refId = "TCG-" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "-" + Math.floor(100 + Math.random() * 900);
+      const refId = getOrCreateRefId();
+      const portraitSummary = selectedPortraitFile
+        ? (data.portraitStatus || selectedPortraitFile.name) + " [Uploaded: " + selectedPortraitFile.name + ", " + formatFileSize(selectedPortraitFile.size) + "]"
+        : (data.portraitStatus || "—");
+
       return [
         "==================================================",
         "THE COPY GUY — MEMORIAL BOOKLET PRODUCTION BRIEF",
@@ -661,7 +808,7 @@
         "Dates: " + (data.dateOfBirth || "—") + " — " + (data.dateOfPassing || "—"),
         "Subtitle: " + (data.frontMessage || "—"),
         "Theme & Colours: " + (data.visualTheme || "Signature Sky Blue / Navy / White"),
-        "Portrait Status: " + (data.portraitStatus || "—"),
+        "Portrait Status: " + portraitSummary,
         "",
         "[PANEL 3 — INSIDE LEFT: SERVICE & PALLBEARERS]",
         "Funeral Date: " + (data.funeralDate || "—"),
@@ -706,6 +853,7 @@
     }
 
     function restoreProgress() {
+      getOrCreateRefId();
       const params = new URLSearchParams(window.location.search);
       const querySheet = params.get("sheet");
       if (querySheet) {
@@ -716,7 +864,7 @@
         const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
         Object.keys(saved).forEach((key) => {
           const el = form.elements[key];
-          if (el && saved[key] !== undefined) {
+          if (el && el.type !== "file" && saved[key] !== undefined) {
             if (key === "webhookOverride" && querySheet) return;
             el.value = saved[key];
           }
@@ -758,6 +906,27 @@
       formAlert.textContent = message;
     }
 
+    portraitFileInput.addEventListener("change", async () => {
+      const file = portraitFileInput.files && portraitFileInput.files[0] ? portraitFileInput.files[0] : null;
+      selectedPortraitFile = file;
+      selectedPortraitDataUrl = "";
+
+      if (file) {
+        const currentStatus = portraitStatusInput.value.trim();
+        if (!currentStatus || currentStatus.includes("(sending via WhatsApp)")) {
+          portraitStatusInput.value = file.name + " (uploaded via form)";
+        }
+        try {
+          selectedPortraitDataUrl = await readFileAsDataUrl(file);
+        } catch (err) {
+          selectedPortraitDataUrl = "";
+        }
+      }
+
+      updatePortraitPreview();
+      saveProgress();
+    });
+
     prevBtn.addEventListener("click", () => showStep(currentStep - 1));
     nextBtn.addEventListener("click", () => {
       if (validateCurrentStep()) {
@@ -780,7 +949,12 @@
     document.getElementById("resetBtn").addEventListener("click", () => {
       if (confirm("Clear all entered details and start fresh?")) {
         localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(REF_STORAGE_KEY);
+        selectedPortraitFile = null;
+        selectedPortraitDataUrl = "";
+        updatePortraitPreview();
         form.reset();
+        getOrCreateRefId();
         saveProgress();
         showStep(1);
       }
@@ -791,8 +965,19 @@
       if (!validateCurrentStep()) return;
 
       const data = collectData();
+      const refId = getOrCreateRefId();
+      data.referenceId = refId;
       data.submittedAt = new Date().toISOString();
       data.briefText = buildBrief(data);
+
+      if (selectedPortraitFile) {
+        data.portraitFileName = selectedPortraitFile.name || "";
+        data.portraitFileType = selectedPortraitFile.type || "";
+        data.portraitFileSize = selectedPortraitFile.size || 0;
+        if (selectedPortraitDataUrl && selectedPortraitDataUrl.length <= 2500000) {
+          data.portraitDataUrl = selectedPortraitDataUrl;
+        }
+      }
 
       const webhookUrl = getWebhookUrl();
       if (!webhookUrl) {
@@ -811,7 +996,7 @@
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify(data)
         });
-        showAlert("success", "Submitted! Your details have been sent to Google Sheets, and your Manus production brief is ready below.");
+        showAlert("success", "Submitted (" + refId + ")! Your details have been sent to Google Sheets, and your Manus production brief is ready below.");
       } catch (err) {
         showAlert("error", "Could not reach the Google Sheet webhook. Check your /exec URL and deployment permissions.");
       } finally {
